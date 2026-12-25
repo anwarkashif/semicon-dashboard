@@ -260,6 +260,36 @@ class ExtractorNode:
             except Exception as e: print(f"[Node 2] Guardian feeder bypassed: {e}")
 
             # =========================================================
+            # 🌏 REGIONAL BALANCE FEEDER: SOUTHEAST ASIA (ASEAN-11)
+            # =========================================================
+            try:
+                import xml.etree.ElementTree as ET
+                asean_query = '("Indonesia" OR "Vietnam" OR "Singapore" OR "Malaysia" OR "Thailand" OR "Myanmar" OR "Cambodia" OR "Laos" OR "Brunei" OR "Timor-Leste" OR "ASEAN") (geopolitics OR military OR security OR trade OR sanctions OR economy OR semiconductor OR disaster) when:1d'
+                asean_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(asean_query)}&hl=en-US&gl=US&ceid=US:en"
+                asean_res = self.session.get(asean_url, headers=self._get_headers(), timeout=12)
+                if asean_res.status_code == 200:
+                    root = ET.fromstring(asean_res.content)
+                    items = root.findall(".//item")[:14]
+                    compiled_asean = "### Live Southeast Asia (ASEAN-10 Ex-Philippines) Telemetry:\n"
+                    added_asean = 0
+                    for item in items:
+                        title = (item.findtext("title") or "").strip()
+                        link = (item.findtext("link") or "").strip()
+                        pub_date = (item.findtext("pubDate") or "").strip()
+                        if title:
+                            compiled_asean += f"- [ASEAN Wire | {pub_date}] {title} [URL: {link}]\n"
+                            added_asean += 1
+                    if added_asean > 0:
+                        extracted_payloads.append({
+                            "source_url": "https://news.google.com/asean-regional-feed",
+                            "content": compiled_asean.strip(),
+                            "method": "asean_regional_rss"
+                        })
+                        print(f"[Node 2] Injected {added_asean} balanced Southeast Asia (ASEAN) rows.")
+            except Exception as e:
+                print(f"[Node 2] ASEAN regional feeder bypassed: {e}")
+            
+            # =========================================================
             # 🚀 AGENTIC 6.0: NEW TARGET EXTRACTIONS
             # =========================================================
             

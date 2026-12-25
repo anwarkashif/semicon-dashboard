@@ -51,12 +51,15 @@ class PublisherNode:
             top_news = final_brief.get("Top_News", {})
             if isinstance(top_news, dict):
                 for region, items in top_news.items():
-                    email_md += f"\n--- {region.upper()} ---\n"
-                    for item in items:
-                        email_md += f"- {item}\n"
+                    if items:
+                        email_md += f"\n--- {region.upper()} ---\n"
+                        for item in items:
+                            email_md += f"- {item}\n"
                         
+            watch_out_items = final_brief.get("Watch_Out", [])[:5]
+            final_brief["Watch_Out"] = watch_out_items
             email_md += "\nWhat to Watch Out For:\n"
-            for watch in final_brief.get("Watch_Out", []): 
+            for watch in watch_out_items: 
                 email_md += f"- {watch}\n"
             
             sutt = final_brief.get("Situational_Update_And_Threat_Telemetry", {})
