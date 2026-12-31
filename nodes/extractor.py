@@ -260,32 +260,119 @@ class ExtractorNode:
             except Exception as e: print(f"[Node 2] Guardian feeder bypassed: {e}")
 
             # =========================================================
-            # 🌏 REGIONAL BALANCE FEEDER: SOUTHEAST ASIA (ASEAN-11)
+            # 🌏 REGIONAL BALANCE FEEDER: SOUTHEAST ASIA (ASEAN-11 FRESH 6H)
             # =========================================================
             try:
+                import json
                 import xml.etree.ElementTree as ET
-                asean_query = '("Indonesia" OR "Vietnam" OR "Singapore" OR "Malaysia" OR "Thailand" OR "Myanmar" OR "Cambodia" OR "Laos" OR "Brunei" OR "Timor-Leste" OR "ASEAN") (geopolitics OR military OR security OR trade OR sanctions OR economy OR semiconductor OR disaster) when:1d'
-                asean_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(asean_query)}&hl=en-US&gl=US&ceid=US:en"
-                asean_res = self.session.get(asean_url, headers=self._get_headers(), timeout=12)
-                if asean_res.status_code == 200:
-                    root = ET.fromstring(asean_res.content)
-                    items = root.findall(".//item")[:14]
-                    compiled_asean = "### Live Southeast Asia (ASEAN-10 Ex-Philippines) Telemetry:\n"
-                    added_asean = 0
-                    for item in items:
+                from datetime import datetime, timezone
+                from email.utils import parsedate_to_datetime
+
+                now_utc = datetime.now(timezone.utc)
+                stop_words = {
+                    "with", "from", "that", "this", "have", "will", "over", "after",
+                    "into", "about", "says", "said", "amid", "more", "than", "their",
+                    "been", "were", "also", "near", "under", "news", "report", "reports",
+                    "today", "state", "officials", "government", "minister", "country"
+                }
+
+                def _sea_tokens(text: str) -> set:
+                    cleaned = re.sub(r'\s+-\s+[^-]+$', '', text or '').lower()
+                    words = re.findall(r'[a-z0-9]{4,}', cleaned)
+                    return {w for w in words if w not in stop_words}
+
+                def _is_sea_duplicate(tokens: set, seen_sets: List[set]) -> bool:
+                    if not tokens:
+                        return True
+                    for prev in seen_sets:
+                        if not prev:
+                            continue
+                        overlap = len(tokens & prev)
+                        min_len = min(len(tokens), len(prev))
+                        if overlap >= 2 and (overlap / min_len) >= 0.45:
+                            return True
+                    return False
+
+                # Load recent Southeast Asia items from the last 4 published briefs (24h) to block cross-run repeats
+                seen_sea_token_sets: List[set] = []
+                tactical_db_path = os.path.join("data", "executive_home", "tactical_events_24h.json")
+                if os.path.exists(tactical_db_path):
+                    try:
+                        with open(tactical_db_path, "r", encoding="utf-8") as tf:
+                            past_entries = json.load(tf)
+                        if isinstance(past_entries, list):
+                            briefs_checked = 0
+                            for entry in past_entries:
+                                if isinstance(entry, dict) and isinstance(entry.get("Top_News"), dict):
+                                    for prev_item in entry["Top_News"].get("Southeast_Asia", []):
+                                        seen_sea_token_sets.append(_sea_tokens(str(prev_item)))
+                                    briefs_checked += 1
+                                    if briefs_checked >= 4:
+                                        break
+                    except Exception:
+                        pass
+
+                def _fetch_fresh_sea_rss(query_str: str, max_items: int, max_age_hours: float = 7.0) -> List[Dict[str, Any]]:
+                    cache_bust = int(time.time())
+                    rss_url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query_str)}&hl=en-US&gl=US&ceid=US:en&_={cache_bust}"
+                    res = self.session.get(rss_url, headers=self._get_headers(), timeout=12)
+                    if res.status_code != 200:
+                        return []
+                    root = ET.fromstring(res.content)
+                    candidates = []
+                    for item in root.findall(".//item"):
                         title = (item.findtext("title") or "").strip()
                         link = (item.findtext("link") or "").strip()
-                        pub_date = (item.findtext("pubDate") or "").strip()
-                        if title:
-                            compiled_asean += f"- [ASEAN Wire | {pub_date}] {title} [URL: {link}]\n"
-                            added_asean += 1
-                    if added_asean > 0:
-                        extracted_payloads.append({
-                            "source_url": "https://news.google.com/asean-regional-feed",
-                            "content": compiled_asean.strip(),
-                            "method": "asean_regional_rss"
-                        })
-                        print(f"[Node 2] Injected {added_asean} balanced Southeast Asia (ASEAN) rows.")
+                        pub_raw = (item.findtext("pubDate") or "").strip()
+                        if not title or not pub_raw:
+                            continue
+                        try:
+                            pub_dt = parsedate_to_datetime(pub_raw)
+                            if pub_dt.tzinfo is None:
+                                pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                            age_hrs = (now_utc - pub_dt).total_seconds() / 3600.0
+                        except Exception:
+                            continue
+                        if 0.0 <= age_hrs <= max_age_hours:
+                            candidates.append({
+                                "title": title,
+                                "link": link,
+                                "pub_dt": pub_dt,
+                                "age_hrs": age_hrs
+                            })
+                    # Sort strictly newest-first so breaking stories win
+                    candidates.sort(key=lambda x: x["pub_dt"], reverse=True)
+                    accepted = []
+                    for cand in candidates:
+                        toks = _sea_tokens(cand["title"])
+                        if _is_sea_duplicate(toks, seen_sea_token_sets):
+                            continue
+                        seen_sea_token_sets.append(toks)
+                        accepted.append(cand)
+                        if len(accepted) >= max_items:
+                            break
+                    return accepted
+
+                asean_10_query = '("Indonesia" OR "Vietnam" OR "Singapore" OR "Malaysia" OR "Thailand" OR "Myanmar" OR "Cambodia" OR "Laos" OR "Brunei" OR "Timor-Leste" OR "ASEAN") (geopolitics OR military OR defence OR security OR trade OR sanctions OR economy OR semiconductor OR disaster) when:8h'
+                ph_major_query = '("Philippines" OR "Manila" OR "Philippine Navy" OR "Philippine Coast Guard") (geopolitics OR military OR defence OR "South China Sea" OR security OR trade OR sanctions OR economy OR semiconductor OR earthquake OR typhoon OR volcano) when:8h'
+
+                asean_10_items = _fetch_fresh_sea_rss(asean_10_query, max_items=10, max_age_hours=7.0)
+                ph_items = _fetch_fresh_sea_rss(ph_major_query, max_items=3, max_age_hours=7.0)
+                combined_sea = sorted(asean_10_items + ph_items, key=lambda x: x["pub_dt"], reverse=True)
+
+                if combined_sea:
+                    compiled_asean = "### Live Southeast Asia (ASEAN-11 Fresh 6-Hour Window) Telemetry:\n"
+                    for row in combined_sea:
+                        ts_str = row["pub_dt"].strftime("%Y-%m-%d %H:%M UTC")
+                        compiled_asean += f"- [ASEAN-11 Wire | {ts_str} | {row['age_hrs']:.1f}h ago] {row['title']} [URL: {row['link']}]\n"
+                    extracted_payloads.append({
+                        "source_url": "https://news.google.com/asean-regional-feed",
+                        "content": compiled_asean.strip(),
+                        "method": "asean_regional_rss"
+                    })
+                    print(f"[Node 2] Injected {len(combined_sea)} fresh deduplicated ASEAN-11 rows (ASEAN-10: {len(asean_10_items)}, PH: {len(ph_items)}).")
+                else:
+                    print("[Node 2] No new unique ASEAN-11 items found in the last 7 hours.")
             except Exception as e:
                 print(f"[Node 2] ASEAN regional feeder bypassed: {e}")
             
